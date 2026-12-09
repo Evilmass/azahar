@@ -103,6 +103,7 @@ private:
     /// Memory access helpers (decode-time; ExecuteBlock uses the MEM_* fast paths)
     u16 ReadMemory16(u32 addr);
     u32 ReadMemory32(u32 addr);
+    u32 ReadCode32(u32 addr);
 
     /// Barrel shifter operations
     u32 ShiftImm(u32 value, ShiftType type, u8 amount, bool& carry_out);
@@ -112,6 +113,7 @@ private:
     /// Reoptimize a hot block (apply additional optimizations after detection)
     void ReoptimizeHotBlock(BasicBlock* block);
 
+    Core::System& system_;
     Memory::MemorySystem& memory_;
     InterpreterState state_;
     BlockCache cache_;

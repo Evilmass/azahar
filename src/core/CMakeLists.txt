@@ -190,6 +190,8 @@ add_library(citra_core STATIC EXCLUDE_FROM_ALL
     hle/kernel/vm_manager.h
     hle/kernel/wait_object.cpp
     hle/kernel/wait_object.h
+    hle/mhxx_fps_fixes.cpp
+    hle/mhxx_fps_fixes.h
     hle/mii.h
     hle/mii.cpp
     hle/result.h
@@ -514,6 +516,10 @@ create_target_directory_groups(citra_core)
 target_link_libraries(citra_core PUBLIC citra_common PRIVATE audio_core network video_core input_common)
 target_link_libraries(citra_core PRIVATE Boost::boost Boost::serialization Boost::iostreams httplib)
 target_link_libraries(citra_core PUBLIC dds-ktx PRIVATE cryptopp fmt lodepng open_source_archives)
+
+if (WIN32)
+    target_link_libraries(citra_core PRIVATE winmm)
+endif()
 
 if (ENABLE_WEB_SERVICE)
     target_link_libraries(citra_core PRIVATE web_service)

@@ -188,6 +188,31 @@ private:
     Results last_stats;
 };
 
+/// Sleeps until `target` with sub-millisecond precision on Windows (high-res waitable timer +
+/// spin tail) and `std::this_thread::sleep_until` on other platforms.
+void SleepUntilPrecise(std::chrono::steady_clock::time_point target);
+
+/// Auto-reset event supporting high-precision deadline waits on Windows without
+/// condition_variable timer-tick jitter.
+class HighResEvent {
+public:
+    HighResEvent();
+    ~HighResEvent();
+
+    HighResEvent(const HighResEvent&) = delete;
+    HighResEvent& operator=(const HighResEvent&) = delete;
+
+    void Set();
+    bool WaitUntil(std::chrono::steady_clock::time_point deadline);
+
+private:
+#ifdef _WIN32
+    void* handle = nullptr;
+#else
+    Common::Event event;
+#endif
+};
+
 class FrameLimiter {
 public:
     using Clock = std::chrono::high_resolution_clock;

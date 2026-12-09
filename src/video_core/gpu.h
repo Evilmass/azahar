@@ -35,8 +35,9 @@ class EmuWindow;
 
 namespace VideoCore {
 
-/// Measured on hardware to be 2240568 timer cycles or 4481136 ARM11 cycles
-constexpr u64 FRAME_TICKS = 4481136ull;
+/// Adjusted from real hardware 4481136 (59.831225 Hz) to 4468531 (59.99999910 Hz)
+/// so 60 FPS patches (60.0f against 268111856 Hz) stay phase-locked without the ~6s cadence drop.
+constexpr u64 FRAME_TICKS = 4468531ull;
 
 class GraphicsDebugger;
 class RendererBase;

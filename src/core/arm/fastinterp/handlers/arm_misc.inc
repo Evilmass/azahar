@@ -22,14 +22,16 @@ handle_Swi: {
     SET_PC(GET_PC() + inst->inst_size);
     SYNC_PC();
     {
-        u32 svc_num = inst->imm32 & 0xFF;
+        u32 svc_num = inst->imm32 & 0xFFFF;
         // Flush accumulated ticks to timer before kernel call so the
         // kernel sees correct time state for scheduling decisions.
         executed += inst->ticks;
         timer->AddTicks(executed);
         executed = 0;
 
-        svc_context_->CallSVC(svc_num);
+        if (!system_.GetMhxxFpsFixes().HandleSvc(svc_num, *this, memory_)) {
+            svc_context_->CallSVC(svc_num & 0xFF);
+        }
     }
     // Kernel may have switched thread context via LoadContext,
     // which changes state_.regs[15]. Reload local_pc and exit the

@@ -816,7 +816,9 @@ MICROPROFILE_DEFINE(DynCom_Decode, "DynCom", "Decode", MP_RGB(255, 64, 64));
 static unsigned int InterpreterTranslateInstruction(const ARMul_State* cpu, const u32 phys_addr,
                                                     ARM_INST_PTR& inst_base) {
     u32 inst_size = 4;
-    u32 inst = cpu->memory.Read32(phys_addr & 0xFFFFFFFC);
+    const u32 aligned_addr = phys_addr & 0xFFFFFFFC;
+    const auto hooked_inst = cpu->system.GetMhxxFpsFixes().ReadCode(aligned_addr);
+    u32 inst = hooked_inst.has_value() ? *hooked_inst : cpu->memory.Read32(aligned_addr);
 
     // If we are in Thumb mode, we'll translate one Thumb instruction to the corresponding ARM
     // instruction
@@ -3876,7 +3878,15 @@ SWI_INST: {
         cpu->NumInstrsToExecute =
             num_instrs >= cpu->NumInstrsToExecute ? 0 : cpu->NumInstrsToExecute - num_instrs;
         num_instrs = 0;
-        Kernel::SVCContext{cpu->system}.CallSVC(inst_cream->num & 0xFFFF);
+        const u32 swi = inst_cream->num & 0xFFFF;
+        if (cpu->system.GetMhxxFpsFixes().HandleSvc(swi, cpu->system.GetRunningCore(),
+                                                    cpu->memory)) {
+            cpu->TFlag = (cpu->Cpsr >> 5) & 1;
+            cpu->UnsetExclusiveMemoryAddress();
+            INC_PC(sizeof(swi_inst));
+            goto DISPATCH;
+        }
+        Kernel::SVCContext{cpu->system}.CallSVC(swi);
         // The kernel would call ERET to get here, which clears exclusive memory state.
         cpu->UnsetExclusiveMemoryAddress();
     }

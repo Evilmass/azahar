@@ -30,7 +30,7 @@ static u8* empty_page_table[1 << (32 - FASTINTERP_PAGE_BITS)];
 
 ARM_FastInterp::ARM_FastInterp(Core::System& system, Memory::MemorySystem& memory, u32 id,
                                std::shared_ptr<Core::Timing::Timer> timer)
-    : ARM_Interface(id, timer), memory_(memory),
+    : ARM_Interface(id, timer), system_(system), memory_(memory),
       svc_context_(std::make_unique<Kernel::SVCContext>(system)) {
     LOG_INFO(Core_ARM11, "FastInterp ARM interpreter created for core {}", id);
     state_.regs.fill(0);
@@ -49,7 +49,7 @@ ARM_FastInterp::~ARM_FastInterp() = default;
 void ARM_FastInterp::LogUnhandledInstruction(u32 pc) {
     static std::array<u32, 64> seen{};
     static u32 seen_count = 0;
-    const u32 raw = state_.thumb_mode ? ReadMemory16(pc) : ReadMemory32(pc);
+    const u32 raw = state_.thumb_mode ? ReadMemory16(pc) : ReadCode32(pc);
     const u32 key = (raw & 0x0FF000F0) | (state_.thumb_mode ? 0x80000000u : 0);
     for (u32 i = 0; i < seen_count; i++) {
         if (seen[i] == key) {
@@ -77,7 +77,7 @@ void ARM_FastInterp::Run() {
         u32 pc = state_.PC();
 
         // PC in unmapped memory: consume the slice so other threads still run
-        if (!state_.page_pointers[pc >> 12]) {
+        if (!state_.page_pointers[pc >> 12] && !system_.GetMhxxFpsFixes().ReadCode(pc).has_value()) {
             static u32 unmapped_pc_count = 0;
             if (unmapped_pc_count++ < 5) {
                 LOG_ERROR(Core_ARM11, "PC {:08X} in unmapped memory (thumb={}, lr={:08X})", pc,
@@ -133,7 +133,7 @@ void ARM_FastInterp::Step() {
         block = cache_.LookupOrAllocate(pc, was_hit);
         block->inst_count = 0;
 
-        u32 inst = ReadMemory32(pc);
+        u32 inst = ReadCode32(pc);
         DecodeARM(inst, pc, block->instructions[0]);
         u16 slot = 0;
         // Resolve PC-source reads (fold to constants or PcSetup prefix),
@@ -999,6 +999,13 @@ u16 ARM_FastInterp::ReadMemory16(u32 addr) {
 }
 
 u32 ARM_FastInterp::ReadMemory32(u32 addr) {
+    return memory_.Read32(addr);
+}
+
+u32 ARM_FastInterp::ReadCode32(u32 addr) {
+    if (const auto hooked = system_.GetMhxxFpsFixes().ReadCode(addr)) {
+        return *hooked;
+    }
     return memory_.Read32(addr);
 }
 

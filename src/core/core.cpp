@@ -543,6 +543,13 @@ System::ResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::st
                   static_cast<u32>(load_result));
     }
 
+    mhxx_fps_fixes.OnGameLoaded(title_id, *memory);
+    if (mhxx_fps_fixes.IsActive()) {
+        for (const auto& cpu : cpu_cores) {
+            cpu->ClearInstructionCache();
+        }
+    }
+
     cheat_engine.LoadCheatFile(title_id);
     cheat_engine.Connect(process->process_id);
 
@@ -825,6 +832,7 @@ void System::Shutdown(bool is_deserializing) {
 
     // Shutdown emulation session
     is_powered_on = false;
+    mhxx_fps_fixes.Reset();
 
     gpu.reset();
     if (!is_deserializing) {
@@ -1045,6 +1053,11 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         ar & cheats_pid;
         timing->UnlockEventQueue();
         cheat_engine.Connect(cheats_pid);
+
+        mhxx_fps_fixes.OnGameLoaded(title_id, *memory);
+        for (const auto& cpu : cpu_cores) {
+            cpu->ClearInstructionCache();
+        }
 
         if (Settings::values.custom_textures) {
             custom_tex_manager->FindCustomTextures();

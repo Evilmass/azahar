@@ -1363,7 +1363,7 @@ void ARM_FastInterp::DecodeBlockInto(BasicBlock* block, u32 pc) {
                 current_pc += 2;
             }
         } else {
-            u32 arm_inst = ReadMemory32(current_pc);
+            u32 arm_inst = ReadCode32(current_pc);
             DecodeARM(arm_inst, current_pc, inst);
             if (!resolve_pc_sources(inst, current_pc + 8))
                 break; // no room for the PcSetup prefix: end block here
@@ -1433,7 +1433,7 @@ void ARM_FastInterp::DecodeBlockInto(BasicBlock* block, u32 pc) {
         } else if (is_thumb) {
             inst.ticks = 1; // canonical: every Thumb instruction is 1 tick
         } else {
-            inst.ticks = static_cast<u8>(Core::TicksForInstruction(false, ReadMemory32(tick_addr)));
+            inst.ticks = static_cast<u8>(Core::TicksForInstruction(false, ReadCode32(tick_addr)));
         }
         tick_addr += inst.inst_size;
     }
