@@ -88,6 +88,7 @@ bool ApproxEqual(float actual, float expected, float tol = 1e-3f) {
 TEST_CASE("MhxxFpsFixes[Lcd60HzTiming]", "[core]") {
     REQUIRE(VideoCore::FRAME_TICKS == 4468531ull);
     REQUIRE(std::fabs(SCREEN_REFRESH_RATE - 60.0) < 1e-5);
+    REQUIRE(Core::Timing::MAX_SLICE_LENGTH == 20000);
 }
 
 TEST_CASE("MhxxFpsFixes[HighResEventWakeAndDeadline]", "[core]") {
