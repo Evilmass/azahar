@@ -57,6 +57,9 @@ public:
     /// Processes queued texture uploads
     void TickFrame();
 
+    /// Drops any queued async upload callbacks referencing the current rasterizer cache
+    void ClearAsyncUploads();
+
     /// Searches the load directory assigned to program_id for any custom textures and loads them
     void FindCustomTextures();
 
@@ -148,6 +151,9 @@ private:
     /// Creates the thread workers.
     void CreateWorkers();
 
+    /// Resets loaded custom texture metadata and waits for in-flight decode jobs.
+    void ResetLoadedTextures();
+
 private:
     Core::System& system;
     Frontend::ImageInterface& image_interface;
@@ -161,6 +167,7 @@ private:
     std::unordered_map<u64, Material*> imported_map;
 #endif
     std::unique_ptr<Common::ThreadWorker> workers;
+    u64 loaded_title_id{0};
     bool textures_loaded{false};
     bool async_custom_loading{true};
     bool skip_mipmap{false};

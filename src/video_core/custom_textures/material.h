@@ -37,14 +37,14 @@ public:
     explicit CustomTexture(Frontend::ImageInterface& image_interface);
     ~CustomTexture();
 
-    void LoadFromDisk(bool flip_png);
+    bool LoadFromDisk(bool flip_png);
 
     [[nodiscard]] bool IsParsed() const noexcept {
         return file_format != CustomFileFormat::None && !hashes.empty();
     }
 
     [[nodiscard]] bool IsLoaded() const noexcept {
-        return !data.empty();
+        return loaded.load(std::memory_order_acquire);
     }
 
 private:
@@ -55,23 +55,24 @@ private:
 public:
     Frontend::ImageInterface& image_interface;
     std::string path;
-    u32 width;
-    u32 height;
+    u32 width{};
+    u32 height{};
     std::vector<u64> hashes;
     std::mutex decode_mutex;
-    CustomPixelFormat format;
-    CustomFileFormat file_format;
+    CustomPixelFormat format{};
+    CustomFileFormat file_format{};
     std::vector<u8> data;
-    MapType type;
+    MapType type{};
+    std::atomic<bool> loaded{false};
 };
 
 struct Material {
-    u32 width;
-    u32 height;
-    u64 size;
-    u64 hash;
-    CustomPixelFormat format;
-    std::array<CustomTexture*, MAX_MAPS> textures;
+    u32 width{};
+    u32 height{};
+    u64 size{};
+    u64 hash{};
+    CustomPixelFormat format{};
+    std::array<CustomTexture*, MAX_MAPS> textures{};
     std::atomic<DecodeState> state{};
 
     void LoadFromDisk(bool flip_png) noexcept;

@@ -54,17 +54,21 @@ CustomTexture::CustomTexture(Frontend::ImageInterface& image_interface_)
 
 CustomTexture::~CustomTexture() = default;
 
-void CustomTexture::LoadFromDisk(bool flip_png) {
+bool CustomTexture::LoadFromDisk(bool flip_png) {
     std::scoped_lock lock{decode_mutex};
     if (IsLoaded()) {
-        return;
+        return false;
     }
 
     FileUtil::IOFile file{path, "rb"};
-    std::vector<u8> input(file.GetSize());
-    if (file.ReadBytes(input.data(), input.size()) != input.size()) {
+    if (!file.IsOpen()) {
         LOG_CRITICAL(Render, "Failed to open custom texture: {}", path);
-        return;
+        return false;
+    }
+    std::vector<u8> input(file.GetSize());
+    if (input.empty() || file.ReadBytes(input.data(), input.size()) != input.size()) {
+        LOG_CRITICAL(Render, "Failed to read custom texture: {}", path);
+        return false;
     }
     switch (file_format) {
     case CustomFileFormat::PNG:
@@ -76,7 +80,13 @@ void CustomTexture::LoadFromDisk(bool flip_png) {
         break;
     default:
         LOG_ERROR(Render, "Unknown file format {}", file_format);
+        return false;
     }
+    if (data.empty()) {
+        return false;
+    }
+    loaded.store(true, std::memory_order_release);
+    return true;
 }
 
 void CustomTexture::LoadPNG(std::span<const u8> input, bool flip_png) {
@@ -101,14 +111,15 @@ void Material::LoadFromDisk(bool flip_png) noexcept {
         return;
     }
     for (CustomTexture* const texture : textures) {
-        if (!texture || texture->IsLoaded()) {
+        if (!texture) {
             continue;
         }
-        texture->LoadFromDisk(flip_png);
-        size += texture->data.size();
-        LOG_DEBUG(Render, "Loading {} map {}", MapTypeName(texture->type), texture->path);
+        if (texture->LoadFromDisk(flip_png)) {
+            size += texture->data.size();
+            LOG_DEBUG(Render, "Loading {} map {}", MapTypeName(texture->type), texture->path);
+        }
     }
-    if (!textures[0]) {
+    if (!textures[0] || !textures[0]->IsLoaded()) {
         LOG_ERROR(Render, "Unable to create material without color texture!");
         state = DecodeState::Failed;
         return;
@@ -119,6 +130,12 @@ void Material::LoadFromDisk(bool flip_png) noexcept {
     for (const CustomTexture* texture : textures) {
         if (!texture) {
             continue;
+        }
+        if (!texture->IsLoaded()) {
+            LOG_ERROR(Render, "{} map {} of material with hash {:#016X} failed to load",
+                      MapTypeName(texture->type), texture->path, hash);
+            state = DecodeState::Failed;
+            return;
         }
         if (texture->width != width || texture->height != height) {
             LOG_ERROR(Render,

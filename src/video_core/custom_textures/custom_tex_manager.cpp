@@ -3,6 +3,9 @@
 // Refer to the LICENSE.txt file included.
 
 #include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <vector>
 #include <json.hpp>
 #include "common/file_util.h"
 #include "common/literals.h"
@@ -108,15 +111,43 @@ void CustomTexManager::TickFrame() {
     }
 }
 
+void CustomTexManager::ClearAsyncUploads() {
+    async_uploads.clear();
+}
+
+void CustomTexManager::ResetLoadedTextures() {
+    ClearAsyncUploads();
+    if (workers) {
+        workers->WaitForRequests();
+    }
+    dumped_textures.clear();
+    material_map.clear();
+    path_to_hash_map.clear();
+    custom_textures.clear();
+#ifdef ENABLE_SURFACE_VIEWER
+    imported_map.clear();
+    imported_materials.clear();
+#endif
+    textures_loaded = false;
+    loaded_title_id = 0;
+    async_custom_loading = Settings::values.async_custom_loading.GetValue();
+    skip_mipmap = false;
+    flip_png_files = true;
+    use_new_hash = true;
+}
+
 void CustomTexManager::FindCustomTextures() {
-    if (textures_loaded) {
+    const u64 title_id = system.Kernel().GetCurrentProcess()->codeset->program_id;
+    if (textures_loaded && loaded_title_id == title_id) {
         return;
+    }
+    if (textures_loaded) {
+        ResetLoadedTextures();
     }
     if (!workers) {
         CreateWorkers();
     }
 
-    const u64 title_id = system.Kernel().GetCurrentProcess()->codeset->program_id;
     const auto textures = GetTextures(title_id);
     if (!ReadConfig(title_id)) {
         use_new_hash = false;
@@ -142,6 +173,7 @@ void CustomTexManager::FindCustomTextures() {
             material->AddMapTexture(texture);
         }
     }
+    loaded_title_id = title_id;
     textures_loaded = true;
 }
 
@@ -216,8 +248,13 @@ void CustomTexManager::PrepareDumping(u64 title_id) {
 
 void CustomTexManager::PreloadTextures(const std::atomic_bool& stop_run,
                                        const VideoCore::DiskResourceLoadCallback& callback) {
-    u64 size_sum = 0;
-    std::size_t preloaded = 0;
+    if (!textures_loaded || material_map.empty()) {
+        return;
+    }
+    if (!workers) {
+        CreateWorkers();
+    }
+
     const u64 sys_mem = Common::GetMemInfo().total_physical_memory;
     const u64 recommended_min_mem = 2_GiB;
 
@@ -226,26 +263,53 @@ void CustomTexManager::PreloadTextures(const std::atomic_bool& stop_run,
     const u64 max_mem =
         (sys_mem / 2 < recommended_min_mem) ? (sys_mem / 2) : (sys_mem - recommended_min_mem);
 
-    workers->QueueWork([&]() {
-        for (auto& [hash, material] : material_map) {
-            if (size_sum > max_mem) {
-                LOG_WARNING(Render, "Aborting texture preload due to insufficient memory");
-                return;
+    std::vector<Material*> materials;
+    materials.reserve(material_map.size());
+    for (auto& [hash, material] : material_map) {
+        materials.push_back(material.get());
+    }
+
+    const std::size_t total_materials = materials.size();
+    const std::size_t num_tasks =
+        std::max<std::size_t>(1, std::min(workers->NumWorkers(), total_materials));
+
+    std::atomic<u64> size_sum{0};
+    std::atomic<std::size_t> next_index{0};
+    std::atomic<bool> oom_aborted{false};
+    std::mutex callback_mutex;
+    std::size_t preloaded{0};
+
+    for (std::size_t worker_idx = 0; worker_idx < num_tasks; ++worker_idx) {
+        workers->QueueWork([&]() {
+            while (true) {
+                if (stop_run.load(std::memory_order_relaxed)) {
+                    return;
+                }
+                if (size_sum.load(std::memory_order_relaxed) > max_mem) {
+                    if (!oom_aborted.exchange(true, std::memory_order_relaxed)) {
+                        LOG_WARNING(Render, "Aborting texture preload due to insufficient memory");
+                    }
+                    return;
+                }
+                const std::size_t index = next_index.fetch_add(1, std::memory_order_relaxed);
+                if (index >= total_materials) {
+                    return;
+                }
+                Material* const material = materials[index];
+                material->LoadFromDisk(flip_png_files);
+                size_sum.fetch_add(material->size, std::memory_order_relaxed);
+                if (callback) {
+                    std::scoped_lock lock{callback_mutex};
+                    callback(VideoCore::LoadCallbackStage::Preload, ++preloaded, total_materials,
+                             "");
+                }
             }
-            if (stop_run) {
-                return;
-            }
-            material->LoadFromDisk(flip_png_files);
-            size_sum += material->size;
-            if (callback) {
-                callback(VideoCore::LoadCallbackStage::Preload, preloaded, custom_textures.size(),
-                         "");
-            }
-            preloaded++;
-        }
-    });
+        });
+    }
     workers->WaitForRequests();
-    async_custom_loading = false;
+    if (!stop_run && !oom_aborted.load(std::memory_order_relaxed)) {
+        async_custom_loading = false;
+    }
 }
 
 void CustomTexManager::DumpTexture(const SurfaceParams& params, u32 level, std::span<u8> data,
