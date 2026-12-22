@@ -112,6 +112,7 @@ private:
     /// Reoptimize a hot block (apply additional optimizations after detection)
     void ReoptimizeHotBlock(BasicBlock* block);
 
+    Core::System& system_;
     Memory::MemorySystem& memory_;
     InterpreterState state_;
     BlockCache cache_;

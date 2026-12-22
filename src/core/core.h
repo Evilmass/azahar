@@ -20,6 +20,7 @@
 #include "common/vector_math.h"
 #include "core/arm/arm_interface.h"
 #include "core/cheats/cheats.h"
+#include "core/hle/mhxx_fps_fixes.h"
 #include "core/hle/service/apt/applet_manager.h"
 #include "core/hle/service/plgldr/plgldr.h"
 #include "core/movie.h"
@@ -254,6 +255,10 @@ public:
         return *running_core;
     };
 
+    void SetRunningCore(ARM_Interface* core) {
+        running_core = core;
+    }
+
     /**
      * Gets a reference to the emulated CPU.
      * @param core_id The id of the core requested.
@@ -275,6 +280,12 @@ public:
     void InvalidateCacheRange(u32 start_address, std::size_t length) {
         for (const auto& cpu : cpu_cores) {
             cpu->InvalidateCacheRange(start_address, length);
+        }
+    }
+
+    void ClearAllInstructionCaches() {
+        for (const auto& cpu : cpu_cores) {
+            cpu->ClearInstructionCache();
         }
     }
 
@@ -332,6 +343,16 @@ public:
 
     /// Gets a const reference to the cheat engine
     [[nodiscard]] const Cheats::CheatEngine& CheatEngine() const;
+
+    /// Gets a reference to MHXX high-FPS gameplay fidelity hooks
+    [[nodiscard]] MhxxFpsFixes& GetMhxxFpsFixes() {
+        return mhxx_fps_fixes;
+    }
+
+    /// Gets a const reference to MHXX high-FPS gameplay fidelity hooks
+    [[nodiscard]] const MhxxFpsFixes& GetMhxxFpsFixes() const {
+        return mhxx_fps_fixes;
+    }
 
     /// Gets a reference to the custom texture cache system
     [[nodiscard]] VideoCore::CustomTexManager& CustomTexManager();
@@ -544,6 +565,9 @@ private:
 
     /// Cheats manager
     Cheats::CheatEngine cheat_engine;
+
+    /// MHXX high-FPS gameplay fidelity hooks
+    MhxxFpsFixes mhxx_fps_fixes;
 
     /// Video dumper backend
     std::shared_ptr<VideoDumper::Backend> video_dumper;

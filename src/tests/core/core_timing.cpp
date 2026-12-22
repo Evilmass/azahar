@@ -13,8 +13,7 @@
 
 // Numbers are chosen randomly to make sure the correct one is given.
 static constexpr std::array<u64, 5> CB_IDS{{42, 144, 93, 1026, UINT64_C(0xFFFF7FFFF7FFFF)}};
-static constexpr int MAX_SLICE_LENGTH =
-    BASE_CLOCK_RATE_ARM11 / 234; // Copied from CoreTiming internals
+static constexpr int MAX_SLICE_LENGTH = Core::Timing::MAX_SLICE_LENGTH;
 
 static std::bitset<CB_IDS.size()> callbacks_ran_flags;
 static u64 expected_callback = 0;
@@ -194,6 +193,69 @@ TEST_CASE("CoreTiming[ChainScheduling]", "[core]") {
     timing.GetTimer(0)->SetNextSlice(); // cb_rs
     REQUIRE(0 == reschedules);
     REQUIRE(MAX_SLICE_LENGTH == timing.GetTimer(0)->GetDowncount());
+}
+
+TEST_CASE("CoreTiming[ScaledCpuTicksAndIdleFastForward]", "[core]") {
+    Core::Timing timing(2, 300, 0);
+    auto timer0 = timing.GetTimer(0);
+    auto timer1 = timing.GetTimer(1);
+
+    timer0->Advance();
+    timer0->SetNextSlice(MAX_SLICE_LENGTH);
+    REQUIRE(timer0->GetDowncount() == MAX_SLICE_LENGTH);
+    REQUIRE(timer0->GetCpuTicksRemaining() == static_cast<u64>(MAX_SLICE_LENGTH) * 3u);
+
+    timer0->AddTicks(1000);
+    REQUIRE(timer0->GetDowncount() == MAX_SLICE_LENGTH - 333);
+    REQUIRE(timer0->GetCpuTicksRemaining() == 59000u);
+    timer0->AddTicks(59000);
+    REQUIRE(timer0->GetDowncount() == 0);
+    REQUIRE(timer0->GetCpuTicksRemaining() == 0u);
+
+    timer0->Advance();
+    timer0->SetNextSlice(10);
+    for (int i = 0; i < 3; ++i) {
+        timer0->AddTicks(1);
+    }
+    REQUIRE(timer0->GetDowncount() == 9);
+    for (int i = 0; i < 27; ++i) {
+        timer0->AddTicks(1);
+    }
+    REQUIRE(timer0->GetDowncount() == 0);
+
+    timing.UpdateClockSpeed(250);
+    timer0->Advance();
+    timer0->SetNextSlice(1);
+    REQUIRE(timer0->GetCpuTicksRemaining() == 3u);
+    timer0->AddTicks(3);
+    REQUIRE(timer0->GetDowncount() == 0);
+    timer0->Advance();
+    timer0->SetNextSlice(1);
+    REQUIRE(timer0->GetCpuTicksRemaining() == 2u);
+    timer0->AddTicks(2);
+    REQUIRE(timer0->GetDowncount() == 0);
+
+    timing.UpdateClockSpeed(50);
+    timer0->Advance();
+    timer0->SetNextSlice(10);
+    REQUIRE(timer0->GetCpuTicksRemaining() == 5u);
+    timer0->AddTicks(5);
+    REQUIRE(timer0->GetDowncount() == 0);
+
+    timer0->Advance();
+    timer1->Advance();
+    REQUIRE(timer0->GetMaxSliceLength() == MAX_SLICE_LENGTH);
+    REQUIRE(timer0->GetMaxSliceLength(Core::Timing::MAX_IDLE_SLICE_LENGTH) ==
+            Core::Timing::MAX_IDLE_SLICE_LENGTH);
+    REQUIRE_FALSE(timer1->HasPendingThreadSafeEvents());
+
+    Core::TimingEventType* cb = timing.RegisterEvent("idle_cb", [](std::uintptr_t, s64) {});
+    timing.ScheduleEvent(50000, cb, 0, 0);
+    REQUIRE(timer0->GetMaxSliceLength(Core::Timing::MAX_IDLE_SLICE_LENGTH) == 50000);
+
+    timing.SetCurrentTimer(0);
+    timing.ScheduleEvent(1000, cb, 0, 1);
+    REQUIRE(timer1->HasPendingThreadSafeEvents());
 }
 
 // TODO: Add tests for multiple timers

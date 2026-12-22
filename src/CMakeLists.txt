@@ -8,7 +8,11 @@ set_property(DIRECTORY APPEND PROPERTY
     COMPILE_DEFINITIONS $<$<CONFIG:Debug>:_DEBUG> $<$<NOT:$<CONFIG:Debug>>:NDEBUG>)
 
 if (ENABLE_LTO)
-    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
+    if (MSVC)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+    else()
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
+    endif()
 endif()
 
 # Set compilation flags
@@ -86,6 +90,11 @@ if (MSVC)
         /wd4100 # 'identifier': unreferenced formal parameter
         /wd4324 # 'struct_name': structure was padded due to __declspec(align())
     )
+
+    if (ENABLE_LTO)
+        # /GL with PCH and /experimental:deterministic emits C5049 for build-dir PCH paths.
+        add_compile_options("$<$<CONFIG:Release>:/wd5049>")
+    endif()
 
     if (CITRA_WARNINGS_AS_ERRORS)
         add_compile_options(/WX)

@@ -8,6 +8,7 @@ add_executable(tests
     core/hle/kernel/hle_ipc.cpp
     core/memory/memory.cpp
     core/memory/vm_manager.cpp
+    core/mhxx_fps_fixes.cpp
     precompiled_headers.h
     audio_core/hle/hle.cpp
     audio_core/hle/source.cpp
@@ -32,6 +33,9 @@ endif()
 
 target_link_libraries(tests PRIVATE citra_common citra_core video_core audio_core)
 target_link_libraries(tests PRIVATE ${PLATFORM_LIBRARIES} catch2 nihstro-headers Threads::Threads)
+if ("x86_64" IN_LIST ARCHITECTURE OR "arm64" IN_LIST ARCHITECTURE)
+    target_link_libraries(tests PRIVATE dynarmic)
+endif()
 
 if (ENABLE_LIBRETRO)
     target_sources(tests PRIVATE citra_libretro/video_views.cpp)

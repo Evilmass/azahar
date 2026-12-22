@@ -27,7 +27,7 @@ void ARM_DynCom::Run() {
     if (break_flag) [[unlikely]] {
         return;
     }
-    ExecuteInstructions(std::max<s64>(timer->GetDowncount(), 0));
+    ExecuteInstructions(timer->GetCpuTicksRemaining());
 }
 
 void ARM_DynCom::Step() {
@@ -87,11 +87,17 @@ void ARM_DynCom::SetVFPSystemReg(VFPSystemRegister reg, u32 value) {
 }
 
 u32 ARM_DynCom::GetCPSR() const {
-    return state->Cpsr;
+    return (state->Cpsr & 0x0FFFFFDFu) | (state->NFlag << 31) | (state->ZFlag << 30) |
+           (state->CFlag << 29) | (state->VFlag << 28) | (state->TFlag << 5);
 }
 
 void ARM_DynCom::SetCPSR(u32 cpsr) {
     state->Cpsr = cpsr;
+    state->NFlag = (cpsr >> 31) & 1;
+    state->ZFlag = (cpsr >> 30) & 1;
+    state->CFlag = (cpsr >> 29) & 1;
+    state->VFlag = (cpsr >> 28) & 1;
+    state->TFlag = (cpsr >> 5) & 1;
 }
 
 u32 ARM_DynCom::GetCP15Register(CP15Register reg) const {

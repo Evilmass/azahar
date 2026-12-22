@@ -30,7 +30,7 @@ static u8* empty_page_table[1 << (32 - FASTINTERP_PAGE_BITS)];
 
 ARM_FastInterp::ARM_FastInterp(Core::System& system, Memory::MemorySystem& memory, u32 id,
                                std::shared_ptr<Core::Timing::Timer> timer)
-    : ARM_Interface(id, timer), memory_(memory),
+    : ARM_Interface(id, timer), system_(system), memory_(memory),
       svc_context_(std::make_unique<Kernel::SVCContext>(system)) {
     LOG_INFO(Core_ARM11, "FastInterp ARM interpreter created for core {}", id);
     state_.regs.fill(0);
@@ -995,10 +995,16 @@ u32 ARM_FastInterp::ShiftNoCarry(u32 value, ShiftType type, u8 amount) {
 // uses the MEM_* fast paths instead).
 
 u16 ARM_FastInterp::ReadMemory16(u32 addr) {
+    if (const auto hooked = system_.GetMhxxFpsFixes().ReadCode(addr & ~3u)) {
+        return static_cast<u16>(*hooked >> ((addr & 2u) * 8u));
+    }
     return memory_.Read16(addr);
 }
 
 u32 ARM_FastInterp::ReadMemory32(u32 addr) {
+    if (const auto hooked = system_.GetMhxxFpsFixes().ReadCode(addr & ~3u)) {
+        return *hooked;
+    }
     return memory_.Read32(addr);
 }
 

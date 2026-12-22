@@ -93,6 +93,13 @@ public:
     Results GetLastStats();
 
     /**
+     * Resets the accumulation window and frame timestamps to a new emulated time origin without
+     * discarding the last reported performance statistics. Used after savestate load/save or boot
+     * so discontinuities in emulated time or walltime stalls do not corrupt FPS/speed metrics.
+     */
+    void ResetTimingOrigin(std::chrono::microseconds current_system_time_us);
+
+    /**
      * Returns the arithmetic mean of all frametime values stored in the performance history.
      */
     double GetMeanFrametime() const;
@@ -185,7 +192,9 @@ private:
     Clock::duration accumulated_swap_time = Clock::duration::zero();
 
     /// Last recorded performance statistics.
-    Results last_stats;
+    Results last_stats{};
+    /// True right after ResetTimingOrigin until a minimum measurement window has elapsed.
+    bool warming_up{false};
 };
 
 class FrameLimiter {
@@ -193,6 +202,9 @@ public:
     using Clock = std::chrono::high_resolution_clock;
 
     void DoFrameLimiting(std::chrono::microseconds current_system_time_us);
+
+    /// Re-anchors the limiter to the current walltime and emulated time origin.
+    void Reset(std::chrono::microseconds current_system_time_us);
 
     bool IsFrameAdvancing() const;
     /**
@@ -236,7 +248,7 @@ private:
     std::chrono::microseconds frame_limiting_delta_err{0};
 
     /// Whether to use frame advancing (i.e. frame by frame)
-    std::atomic_bool frame_advancing_enabled;
+    std::atomic_bool frame_advancing_enabled{false};
 
     /// Event to advance the frame when frame advancing is enabled
     Common::Event frame_advance_event;

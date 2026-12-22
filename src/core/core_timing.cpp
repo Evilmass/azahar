@@ -44,8 +44,10 @@ s64 Timing::GenerateBaseTicks() {
 }
 
 void Timing::UpdateClockSpeed(u32 cpu_clock_percentage) {
+    const u32 clamped = std::max<u32>(1u, cpu_clock_percentage);
     for (auto& timer : timers) {
-        timer->cpu_clock_scale = 100.0 / cpu_clock_percentage;
+        timer->cpu_clock_percentage = clamped;
+        timer->ticks_remainder %= clamped;
     }
 }
 
@@ -176,7 +178,14 @@ u64 Timing::Timer::GetTicks() const {
 }
 
 void Timing::Timer::AddTicks(u64 ticks) {
-    downcount -= static_cast<u64>(ticks * cpu_clock_scale);
+    if (cpu_clock_percentage == 100u) {
+        downcount -= static_cast<s64>(ticks);
+        return;
+    }
+    const u64 scaled = ticks * 100ull + ticks_remainder;
+    const u64 base_ticks = scaled / cpu_clock_percentage;
+    ticks_remainder = scaled % cpu_clock_percentage;
+    downcount -= static_cast<s64>(base_ticks);
 }
 
 u64 Timing::Timer::GetIdleTicks() const {
@@ -199,13 +208,13 @@ void Timing::Timer::MoveEvents() {
     }
 }
 
-s64 Timing::Timer::GetMaxSliceLength() const {
+s64 Timing::Timer::GetMaxSliceLength(s64 max_slice_length) const {
     const auto& next_event = event_queue.begin();
     if (next_event != event_queue.end()) {
         ASSERT(next_event->time - executed_ticks > 0);
         return next_event->time - executed_ticks;
     }
-    return MAX_SLICE_LENGTH;
+    return max_slice_length;
 }
 
 void Timing::Timer::Advance() {
@@ -248,10 +257,22 @@ void Timing::Timer::SetNextSlice(s64 max_slice_length) {
 void Timing::Timer::Idle() {
     idled_cycles += downcount;
     downcount = 0;
+    ticks_remainder = 0;
 }
 
 s64 Timing::Timer::GetDowncount() const {
     return downcount;
+}
+
+u64 Timing::Timer::GetCpuTicksRemaining() const {
+    if (downcount <= 0) {
+        return 0;
+    }
+    if (cpu_clock_percentage == 100u) {
+        return static_cast<u64>(downcount);
+    }
+    const u64 needed = static_cast<u64>(downcount) * cpu_clock_percentage - ticks_remainder;
+    return (needed + 99ull) / 100ull;
 }
 
 } // namespace Core

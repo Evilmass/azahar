@@ -1049,7 +1049,11 @@ handle_ThumbSwi: {
         timer->AddTicks(executed);
         executed = 0;
 
-        svc_context_->CallSVC(svc_num);
+        if (system_.GetMhxxFpsFixes().HandleSvc(svc_num, *this, memory_)) {
+            exclusive_.valid = false;
+        } else {
+            svc_context_->CallSVC(svc_num);
+        }
     }
     local_pc = state_.regs[15];
     goto done;

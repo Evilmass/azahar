@@ -325,6 +325,7 @@ void RO::LoadCRO(Kernel::HLERequestContext& ctx, bool link_on_load_bug_fix) {
         }
     }
 
+    system.GetMhxxFpsFixes().OnCroLoaded(cro.ModuleName(), cro_address, system.Memory());
     system.InvalidateCacheRange(cro_address, cro_size);
 
     LOG_INFO(Service_LDR, "CRO \"{}\" loaded at 0x{:08X}, fixed_end=0x{:08X}", cro.ModuleName(),
@@ -398,6 +399,7 @@ void RO::UnloadCRO(Kernel::HLERequestContext& ctx) {
         LOG_ERROR(Service_LDR, "Error unmapping CRO {:08X}", result.raw);
     }
 
+    system.GetMhxxFpsFixes().OnCroUnloaded(cro_address);
     system.InvalidateCacheRange(cro_address, fixed_size);
 
     rb.Push(result);
@@ -510,8 +512,51 @@ void RO::Shutdown(Kernel::HLERequestContext& ctx) {
         LOG_ERROR(Service_LDR, "Error unmapping CRS {:08X}", result.raw);
     }
 
+    if (system.GetMhxxFpsFixes().ClearCroHooks()) {
+        system.ClearAllInstructionCaches();
+    }
     slot->loaded_crs = 0;
     rb.Push(result);
+}
+
+void RO::ForEachLoadedCRO(const std::function<void(std::string_view, VAddr)>& callback) const {
+    auto& memory = system.Memory();
+    constexpr u32 NEXT_CRO_OFF = 0x80u + 2u * 4u;
+    constexpr u32 PREV_CRO_OFF = 0x80u + 3u * 4u;
+    constexpr u32 MOD_NAME_OFF = 0x80u + 16u * 4u;
+    constexpr u32 MOD_NAME_SIZE = 0x80u + 17u * 4u;
+    constexpr std::size_t MAX_CROS = 256;
+
+    auto walk_list = [&](VAddr head) {
+        VAddr cur = head;
+        for (std::size_t steps = 0; cur != 0u && steps < MAX_CROS; ++steps) {
+            if (memory.GetPointer(cur + NEXT_CRO_OFF) == nullptr ||
+                memory.GetPointer(cur + MOD_NAME_SIZE) == nullptr) {
+                break;
+            }
+            const VAddr name_addr = memory.Read32(cur + MOD_NAME_OFF);
+            const u32 name_size = memory.Read32(cur + MOD_NAME_SIZE);
+            if (name_addr != 0u && name_size > 0u && name_size < 128u &&
+                memory.GetPointer(name_addr) != nullptr) {
+                const std::string name = memory.ReadCString(name_addr, name_size);
+                callback(name, cur);
+            }
+            cur = memory.Read32(cur + NEXT_CRO_OFF);
+        }
+    };
+
+    for (const auto& info : connected_sessions) {
+        const auto* slot = static_cast<const ClientSlot*>(info.data.get());
+        if (slot == nullptr || slot->loaded_crs == 0u) {
+            continue;
+        }
+        const VAddr crs = slot->loaded_crs;
+        if (memory.GetPointer(crs + PREV_CRO_OFF) == nullptr) {
+            continue;
+        }
+        walk_list(memory.Read32(crs + NEXT_CRO_OFF));
+        walk_list(memory.Read32(crs + PREV_CRO_OFF));
+    }
 }
 
 RO::RO(Core::System& system) : ServiceFramework("ldr:ro", 2), system(system) {

@@ -48,6 +48,7 @@
 #include "core/hle/service/gsp/gsp.h"
 #include "core/hle/service/gsp/gsp_gpu.h"
 #include "core/hle/service/ir/ir_rst.h"
+#include "core/hle/service/ldr_ro/ldr_ro.h"
 #include "core/hle/service/mic/mic_u.h"
 #include "core/hle/service/plgldr/plgldr.h"
 #include "core/hle/service/service.h"
@@ -235,6 +236,13 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
             status_details = e.what();
             return ResultStatus::ErrorSavestate;
         }
+        if (timing) {
+            const auto current_time = timing->GetGlobalTimeUs();
+            frame_limiter.Reset(current_time);
+            if (perf_stats) {
+                perf_stats->ResetTimingOrigin(current_time);
+            }
+        }
         frame_limiter.WaitOnce();
         return ResultStatus::Success;
     } else if (save_state_request_status != SaveStateStatus::NONE &&
@@ -290,18 +298,32 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
         }
         Reschedule();
     } else {
-        // Now all cores are at the same global time. So we will run them one after the other
-        // with a max slice that is the minimum of all max slices of all cores
-        // TODO: Make special check for idle since we can easily revert the time of idle cores
-        s64 max_slice = Timing::MAX_SLICE_LENGTH;
+        // Now all cores are at the same global time. Run active cores with MAX_SLICE_LENGTH to
+        // keep cross-core synchronization tight, and fast-forward up to MAX_IDLE_SLICE_LENGTH
+        // when every core is idle with no ready threads or pending cross-core events.
+        s64 earliest_event = Timing::MAX_IDLE_SLICE_LENGTH;
         for (const auto& cpu_core : cpu_cores) {
             running_core = cpu_core.get();
             kernel->SetRunningCPU(running_core);
             cpu_core->GetTimer().Advance();
             cpu_core->PrepareReschedule();
             kernel->GetThreadManager(cpu_core->GetID()).Reschedule();
-            max_slice = std::min(max_slice, cpu_core->GetTimer().GetMaxSliceLength());
+            earliest_event = std::min(
+                earliest_event,
+                cpu_core->GetTimer().GetMaxSliceLength(Timing::MAX_IDLE_SLICE_LENGTH));
         }
+        bool all_cores_idle = true;
+        for (const auto& cpu_core : cpu_cores) {
+            auto& thread_manager = kernel->GetThreadManager(cpu_core->GetID());
+            if (thread_manager.GetCurrentThread() != nullptr || thread_manager.HaveReadyThreads() ||
+                cpu_core->GetTimer().HasPendingThreadSafeEvents()) {
+                all_cores_idle = false;
+                break;
+            }
+        }
+        s64 max_slice = all_cores_idle
+                            ? earliest_event
+                            : std::min<s64>(Timing::MAX_SLICE_LENGTH, earliest_event);
         for (auto& cpu_core : cpu_cores) {
             cpu_core->GetTimer().SetNextSlice(max_slice);
             auto start_ticks = cpu_core->GetTimer().GetTicks();
@@ -543,6 +565,13 @@ System::ResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::st
                   static_cast<u32>(load_result));
     }
 
+    mhxx_fps_fixes.OnGameLoaded(title_id, *memory);
+    if (mhxx_fps_fixes.IsActive()) {
+        for (const auto& cpu : cpu_cores) {
+            cpu->ClearInstructionCache();
+        }
+    }
+
     cheat_engine.LoadCheatFile(title_id);
     cheat_engine.Connect(process->process_id);
 
@@ -561,7 +590,9 @@ System::ResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::st
     m_filepath = filepath;
 
     // Reset counters and set time origin to current frame
-    [[maybe_unused]] const PerfStats::Results result = GetAndResetPerfStats();
+    const auto initial_time = timing->GetGlobalTimeUs();
+    perf_stats->ResetTimingOrigin(initial_time);
+    frame_limiter.Reset(initial_time);
     perf_stats->BeginSystemFrame();
     return status;
 }
@@ -825,6 +856,7 @@ void System::Shutdown(bool is_deserializing) {
 
     // Shutdown emulation session
     is_powered_on = false;
+    mhxx_fps_fixes.Reset();
 
     gpu.reset();
     if (!is_deserializing) {
@@ -1044,7 +1076,22 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         u32 cheats_pid;
         ar & cheats_pid;
         timing->UnlockEventQueue();
+        // Restore configured CPU clock speed (Timer::serialize constructs timers at 100%).
+        timing->UpdateClockSpeed(Settings::values.cpu_clock_percentage.GetValue());
+
         cheat_engine.Connect(cheats_pid);
+
+        mhxx_fps_fixes.OnGameLoaded(title_id, *memory);
+        if (mhxx_fps_fixes.IsGameplayActive()) {
+            if (auto ro = service_manager->GetService<Service::LDR::RO>("ldr:ro")) {
+                ro->ForEachLoadedCRO([this](std::string_view name, VAddr base) {
+                    mhxx_fps_fixes.OnCroLoaded(name, base, *memory);
+                });
+            }
+        }
+        for (const auto& cpu : cpu_cores) {
+            cpu->ClearInstructionCache();
+        }
 
         if (Settings::values.custom_textures) {
             custom_tex_manager->FindCustomTextures();
@@ -1073,6 +1120,12 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
                     gpu->Renderer().Rasterizer()->SwitchDiskResources(process->codeset->program_id);
                 }
             }
+        }
+
+        const auto loaded_time = timing->GetGlobalTimeUs();
+        frame_limiter.Reset(loaded_time);
+        if (perf_stats) {
+            perf_stats->ResetTimingOrigin(loaded_time);
         }
     } else {
         u32 cheats_pid = cheat_engine.GetConnectedPID();

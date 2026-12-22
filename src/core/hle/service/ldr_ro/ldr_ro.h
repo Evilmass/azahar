@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <functional>
+#include <string_view>
 #include "core/hle/service/service.h"
 
 namespace Core {
@@ -28,6 +30,9 @@ private:
 class RO final : public ServiceFramework<RO, ClientSlot> {
 public:
     explicit RO(Core::System& system);
+
+    /// Enumerates all currently registered CRO modules across active sessions (used on savestate load).
+    void ForEachLoadedCRO(const std::function<void(std::string_view, VAddr)>& callback) const;
 
 private:
     /**

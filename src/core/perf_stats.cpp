@@ -9,6 +9,19 @@
 #include <numeric>
 #include <sstream>
 #include <thread>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <timeapi.h>
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+#endif
 #include <fmt/chrono.h>
 #include <fmt/format.h>
 #include "common/file_util.h"
@@ -30,6 +43,70 @@ constexpr std::size_t IgnoreFrames = 5;
 namespace Core {
 
 bool PerfStats::game_frames_updated = true;
+
+namespace {
+#ifdef _WIN32
+struct WinTimerResolutionGuard {
+    WinTimerResolutionGuard() {
+        timeBeginPeriod(1);
+    }
+    ~WinTimerResolutionGuard() {
+        timeEndPeriod(1);
+    }
+};
+
+void EnsureFallbackTimerResolution() {
+    static const WinTimerResolutionGuard timer_resolution_guard{};
+}
+
+struct WinWaitableTimer {
+    HANDLE handle = nullptr;
+    bool high_resolution = false;
+    WinWaitableTimer() {
+        handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                        TIMER_ALL_ACCESS);
+        if (handle) {
+            high_resolution = true;
+        } else {
+            handle = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+        }
+    }
+    ~WinWaitableTimer() {
+        if (handle) {
+            CloseHandle(handle);
+        }
+    }
+};
+
+void SleepUntilPrecise(PerfStats::Clock::time_point target) {
+    thread_local WinWaitableTimer timer{};
+    if (!timer.high_resolution) {
+        EnsureFallbackTimerResolution();
+    }
+
+    for (;;) {
+        const auto now = PerfStats::Clock::now();
+        if (now >= target) {
+            return;
+        }
+        const auto left_ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(target - now).count();
+        if (left_ns < 200'000) {
+            YieldProcessor();
+            continue;
+        }
+        LARGE_INTEGER due{};
+        due.QuadPart = -static_cast<LONGLONG>((left_ns - 100'000) / 100);
+        if (!timer.handle || !SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE)) {
+            EnsureFallbackTimerResolution();
+            Sleep(1);
+            continue;
+        }
+        WaitForSingleObject(timer.handle, INFINITE);
+    }
+}
+#endif
+} // namespace
 
 PerfStats::PerfStats(u64 title_id) : title_id(title_id) {}
 
@@ -144,6 +221,25 @@ PerfStats::Results PerfStats::GetAndResetStats(microseconds current_system_time_
     const auto now = Clock::now();
     // Walltime elapsed since stats were reset
     const auto interval = duration_cast<DoubleSecs>(now - reset_point).count();
+    if (interval <= 0.0 || current_system_time_us < reset_point_system_us) {
+        reset_point = now;
+        reset_point_system_us = current_system_time_us;
+        accumulated_frametime = Clock::duration::zero();
+        system_frames = 0;
+        accumulated_svc_time = Clock::duration::zero();
+        accumulated_ipc_time = Clock::duration::zero();
+        accumulated_gpu_time = Clock::duration::zero();
+        accumulated_swap_time = Clock::duration::zero();
+        game_frames = 0;
+        artic_transmitted = 0;
+        prev_artic_event.raw &= artic_events.raw;
+        return last_stats;
+    }
+
+    if ((warming_up || system_frames == 0) && interval < 0.25) {
+        return last_stats;
+    }
+    warming_up = false;
 
     const auto system_us_per_second = (current_system_time_us - reset_point_system_us) / interval;
 
@@ -203,6 +299,29 @@ PerfStats::Results PerfStats::GetLastStats() {
     return last_stats;
 }
 
+void PerfStats::ResetTimingOrigin(microseconds current_system_time_us) {
+    std::scoped_lock lock{object_mutex};
+
+    const auto now = Clock::now();
+    reset_point = now;
+    reset_point_system_us = current_system_time_us;
+    accumulated_frametime = Clock::duration::zero();
+    system_frames = 0;
+    accumulated_svc_time = Clock::duration::zero();
+    accumulated_ipc_time = Clock::duration::zero();
+    accumulated_gpu_time = Clock::duration::zero();
+    accumulated_swap_time = Clock::duration::zero();
+    game_frames = 0;
+    artic_transmitted = 0;
+    prev_artic_event.raw &= artic_events.raw;
+    frame_begin = now;
+    previous_frame_end = now;
+    previous_frame_length = Clock::duration::zero();
+    previous_previous_frame_length = Clock::duration::zero();
+    last_system_frame_time = Clock::duration::zero();
+    warming_up = true;
+}
+
 double PerfStats::GetLastFrameTimeScale() const {
     std::scoped_lock lock{object_mutex};
 
@@ -258,6 +377,12 @@ void FrameLimiter::WaitOnce() {
     }
 }
 
+void FrameLimiter::Reset(microseconds current_system_time_us) {
+    previous_system_time_us = current_system_time_us;
+    previous_walltime = Clock::now();
+    frame_limiting_delta_err = microseconds::zero();
+}
+
 void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
     if (frame_advancing_enabled) {
         // Frame advancing is enabled: wait on event instead of doing framelimiting
@@ -269,6 +394,16 @@ void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
     double sleep_scale = Settings::GetFrameLimit() / 100.0;
 
     if (Settings::GetFrameLimit() == 0) {
+        previous_system_time_us = current_system_time_us;
+        previous_walltime = now;
+        frame_limiting_delta_err = microseconds::zero();
+        return;
+    }
+
+    if (current_system_time_us < previous_system_time_us) {
+        previous_system_time_us = current_system_time_us;
+        previous_walltime = now;
+        frame_limiting_delta_err = microseconds::zero();
         return;
     }
 
@@ -288,7 +423,11 @@ void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
         if (wait_callback) {
             wait_callback(std::chrono::steady_clock::now() + frame_limiting_delta_err);
         } else {
+#ifdef _WIN32
+            SleepUntilPrecise(now + frame_limiting_delta_err);
+#else
             std::this_thread::sleep_for(frame_limiting_delta_err);
+#endif
         }
         auto now_after_sleep = Clock::now();
         frame_limiting_delta_err -= duration_cast<microseconds>(now_after_sleep - now);
