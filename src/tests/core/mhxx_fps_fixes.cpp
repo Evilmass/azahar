@@ -932,6 +932,77 @@ TEST_CASE("MhxxFpsFixes[DynarmicRealInstructionSequence]", "[core][mhxx][jit]") 
     cpu.Step();
     REQUIRE(cpu.GetPC() == TEST_RET_ADDR);
 }
+
+TEST_CASE("MhxxFpsFixes[AtkStepFlagsViaAndFresh]", "[core][mhxx]") {
+    MockMemoryView mem;
+    MockArmCpu cpu;
+    MhxxFpsFixes fixes;
+
+    PopulateMhxxSignatures(mem, true);
+    SetupSystemStep(mem, 1.0f);
+    fixes.OnGameLoaded(MhxxFpsFixes::MHXX_JP_TITLE_ID, mem);
+
+    constexpr VAddr OWNER = 0x08100000u;
+    constexpr VAddr ATK_MON = 0x08102000u;
+    constexpr VAddr ATK_PL = 0x08102200u;
+    constexpr VAddr SP = 0x0FFF0000u;
+    constexpr VAddr CALLER_LR = 0x00A11234u;
+
+    for (u32 i = 0; i < 6; ++i) {
+        mem.Write32(SP + i * 4u, i == 5 ? CALLER_LR : (0x1000u + i));
+    }
+
+    // 1) Monster attack with AT_FLAGS bit 1 (0x02) must use owner->OWN_SPEED (1.25f),
+    //    matching MhHitAtk::update (`ldrh [r4, #0x30]; tst r1, #0x200`).
+    mem.WriteF32(OWNER + MhxxFpsFixes::OWN_MFRAME, 0.0f);
+    mem.WriteF32(OWNER + MhxxFpsFixes::OWN_SPEED, 1.25f);
+    mem.Write8(ATK_MON + MhxxFpsFixes::AT_ALIVE, 1u);
+    mem.Write32(ATK_MON + MhxxFpsFixes::AT_OWNER, OWNER);
+    mem.Write8(ATK_MON + MhxxFpsFixes::AT_VIA, 0u);
+    mem.Write8(ATK_MON + MhxxFpsFixes::AT_FLAGS, 0x02u);
+    mem.WriteF32(ATK_MON + MhxxFpsFixes::AT_DELAY, 0.0f);
+    mem.WriteF32(ATK_MON + MhxxFpsFixes::AT_OPEN, 38.0f);
+    mem.Write8(ATK_MON + MhxxFpsFixes::AT_KIND, 2u);
+
+    cpu.SetReg(0, ATK_MON);
+    cpu.SetReg(13, SP);
+    cpu.SetReg(14, CALLER_LR);
+    REQUIRE(fixes.HandleSvc(MhxxFpsFixes::SVC_ATK_ENTER, cpu, mem));
+    REQUIRE(fixes.HandleSvc(MhxxFpsFixes::SVC_ATK_LOAD_DELAY, cpu, mem));
+    // grid = 2.0 * 1.25 = 2.5, half_update = 0.5 * 1.0 * 1.25 = 0.625 -> first = 1.875
+    REQUIRE(cpu.GetFloatReg(0) == Catch::Approx(1.875f));
+    mem.WriteF32(ATK_MON + MhxxFpsFixes::AT_DELAY, cpu.GetFloatReg(0) - 1.25f);
+    REQUIRE(fixes.HandleSvc(MhxxFpsFixes::SVC_ATK_EXIT, cpu, mem));
+
+    // 2) While delay > 0, an increase in open alone must NOT re-trigger fresh.
+    mem.WriteF32(ATK_MON + MhxxFpsFixes::AT_OPEN, 50.0f);
+    cpu.SetReg(0, ATK_MON);
+    cpu.SetReg(13, SP);
+    cpu.SetReg(14, CALLER_LR);
+    REQUIRE(fixes.HandleSvc(MhxxFpsFixes::SVC_ATK_ENTER, cpu, mem));
+    REQUIRE(fixes.HandleSvc(MhxxFpsFixes::SVC_ATK_LOAD_DELAY, cpu, mem));
+    REQUIRE(cpu.GetFloatReg(0) == Catch::Approx(0.625f));
+    REQUIRE(fixes.HandleSvc(MhxxFpsFixes::SVC_ATK_EXIT, cpu, mem));
+
+    // 3) AT_VIA is a u8: dirty padding bytes at +0x11..+0x13 must not break is_hunter_weapon.
+    mem.WriteF32(OWNER + MhxxFpsFixes::OWN_MFRAME, 0.0f);
+    mem.WriteF32(OWNER + MhxxFpsFixes::OWN_SPEED, 1.0f);
+    mem.Write8(ATK_PL + MhxxFpsFixes::AT_ALIVE, 1u);
+    mem.Write32(ATK_PL + MhxxFpsFixes::AT_OWNER, OWNER);
+    mem.Write32(ATK_PL + MhxxFpsFixes::AT_VIA, 0xABCD1200u); // low byte == 0
+    mem.Write8(ATK_PL + MhxxFpsFixes::AT_FLAGS, 0x02u);
+    mem.WriteF32(ATK_PL + MhxxFpsFixes::AT_DELAY, 38.0f);
+    mem.WriteF32(ATK_PL + MhxxFpsFixes::AT_OPEN, 10.0f);
+    mem.Write8(ATK_PL + MhxxFpsFixes::AT_KIND, 1u);
+
+    cpu.SetReg(0, ATK_PL);
+    cpu.SetReg(13, SP);
+    cpu.SetReg(14, CALLER_LR);
+    REQUIRE(fixes.HandleSvc(MhxxFpsFixes::SVC_ATK_ENTER, cpu, mem));
+    REQUIRE(fixes.HandleSvc(MhxxFpsFixes::SVC_ATK_LOAD_DELAY, cpu, mem));
+    REQUIRE(cpu.GetFloatReg(0) == Catch::Approx(36.5f));
+    REQUIRE(fixes.HandleSvc(MhxxFpsFixes::SVC_ATK_EXIT, cpu, mem));
+}
 #endif
 
 TEST_CASE("MhxxFpsFixes[DynComRealInstructionSequenceAndFlags]", "[core][mhxx][dyncom]") {

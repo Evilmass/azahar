@@ -1260,7 +1260,7 @@ float MhxxFpsFixes::ComputePositionHold(float system_step, float entity_step) {
 
 bool MhxxFpsFixes::ApplyAtkPre(u32 at, const ReadOnlyMemoryView& mem) {
     if (!atkstep_enabled || at == 0u || !mem.IsReadable(at + AT_ALIVE, 1u) ||
-        !mem.IsReadable(at + AT_OWNER, sizeof(u32)) || !mem.IsReadable(at + AT_VIA, sizeof(u32)) ||
+        !mem.IsReadable(at + AT_OWNER, sizeof(u32)) || !mem.IsReadable(at + AT_VIA, 1u) ||
         !mem.IsReadable(at + AT_FLAGS, 1u) || !mem.IsReadable(at + AT_DELAY, 2u * sizeof(float)) ||
         !mem.IsReadable(at + AT_KIND, 1u)) {
         return false;
@@ -1278,7 +1278,8 @@ bool MhxxFpsFixes::ApplyAtkPre(u32 at, const ReadOnlyMemoryView& mem) {
         ++k;
     }
     const bool fresh =
-        (k == ATK_SLOTS) || (d > seen_atk[k].delay + EPS) || (o > seen_atk[k].open + EPS);
+        (k == ATK_SLOTS) || (d > seen_atk[k].delay + EPS) ||
+        (!(d > 0.0f) && o > seen_atk[k].open + EPS);
     if (k == ATK_SLOTS) {
         k = static_cast<int>(seen_atk_next++ & static_cast<u32>(ATK_SLOTS - 1));
         seen_atk[k] = {};
@@ -1304,12 +1305,12 @@ bool MhxxFpsFixes::ApplyAtkPre(u32 at, const ReadOnlyMemoryView& mem) {
     }
 
     const u32 owner = mem.Read32(at + AT_OWNER);
-    const u32 via = mem.Read32(at + AT_VIA);
+    const u8 via = mem.Read8(at + AT_VIA);
     const bool is_hunter_weapon = (kind == KIND_HUNTER) && (via == 0u);
     const bool is_monster_attack = (kind == KIND_MONSTER);
 
     float speed = 1.0f;
-    if ((mem.Read8(at + AT_FLAGS) & 0x04u) != 0u && owner != 0u &&
+    if ((mem.Read8(at + AT_FLAGS) & 0x02u) != 0u && owner != 0u &&
         mem.IsReadable(owner + OWN_SPEED, sizeof(float))) {
         speed = ReadF32(mem, owner + OWN_SPEED);
     }
